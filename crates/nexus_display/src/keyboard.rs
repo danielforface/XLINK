@@ -14,14 +14,39 @@ const MAX_TEXT_SCALARS: usize = 64;
 
 struct CharacterCallback {
     chars: Rc<RefCell<Vec<u32>>>,
+    pending_high_surrogate: Option<u16>,
+}
+
+fn decode_wm_char(value: u32, pending: &mut Option<u16>) -> Option<u32> {
+    // Windows WM_CHAR can deliver supplementary Unicode as a *pair* of
+    // 16-bit surrogate messages. minifb may surface those separately.
+    if let Some(high) = pending.take() {
+        if (0xDC00..=0xDFFF).contains(&value) {
+            return Some(
+                0x10000 + (((high as u32) - 0xD800) << 10)
+                    + (value - 0xDC00)
+            );
+        }
+    }
+    if (0xD800..=0xDBFF).contains(&value) {
+        *pending = Some(value as u16);
+        None
+    } else if (0xDC00..=0xDFFF).contains(&value) {
+        None // invalid orphaned low surrogate
+    } else {
+        char::from_u32(value).map(|_| value)
+    }
 }
 
 impl InputCallback for CharacterCallback {
     fn add_char(&mut self, unicode: u32) {
+        let Some(codepoint) =
+            decode_wm_char(unicode, &mut self.pending_high_surrogate)
+        else { return };
         // Keep the queue bounded even when a slow QUIC connection backs up.
         let mut chars = self.chars.borrow_mut();
         if chars.len() < 512 {
-            chars.push(unicode);
+            chars.push(codepoint);
         }
     }
 }
@@ -38,6 +63,7 @@ impl KeyboardBridge {
         let characters = Rc::new(RefCell::new(Vec::with_capacity(32)));
         window.set_input_callback(Box::new(CharacterCallback {
             chars: Rc::clone(&characters),
+            pending_high_surrogate: None,
         }));
         Self {
             characters,
@@ -297,6 +323,17 @@ mod tests {
         assert_eq!(virtual_key(Key::PageDown), Some(0x22));
         assert_eq!(virtual_key(Key::Delete), Some(0x2E));
         assert_eq!(virtual_key(Key::F13), Some(0x7C));
+    }
+
+    #[test]
+    fn windows_surrogate_pair_is_combined_even_across_callback_frames() {
+        let mut pending = None;
+        assert_eq!(decode_wm_char(0xD83D, &mut pending), None);
+        assert_eq!(pending, Some(0xD83D));
+        assert_eq!(decode_wm_char(0xDE00, &mut pending), Some(0x1F600));
+        assert_eq!(pending, None);
+        assert_eq!(decode_wm_char(0xDE00, &mut pending), None);
+        assert_eq!(decode_wm_char('ש' as u32, &mut pending), Some('ש' as u32));
     }
 
     #[test]
