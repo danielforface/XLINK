@@ -110,7 +110,8 @@ impl KeyboardBridge {
             && window.is_key_down(Key::RightAlt);
 
         for key in window.get_keys_pressed(KeyRepeat::No) {
-            if is_local_viewer_shortcut(key) || virtual_key(key).is_none() {
+            if (!self.physical_mode && is_local_viewer_shortcut(key))
+                || virtual_key(key).is_none() {
                 continue;
             }
             if !self.physical_mode && is_character_key(key)
