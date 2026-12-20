@@ -179,7 +179,14 @@ pub enum ControlMessage {
     SimulatedMouseMove { x_norm: f32, y_norm: f32 },
     SimulatedKeyEvent { virtual_key: u16, pressed: bool },
     MouseButtonEvent { button: u8, pressed: bool },
+    SetTargetFps { fps: u16 },
+    ReleaseAllInputs,
+    SetAudioEnabled { enabled: bool },
     Ack(String),
+    /// Actual Unicode text, not a virtual key value. Used for punctuation,
+    /// RTL, AltGr, dead-key composition and keyboard layout independence.
+    /// Appended to preserve the previous bincode enum discriminants.
+    SimulatedTextInput { text: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -203,6 +210,20 @@ impl FramePacket {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unicode_text_control_message_survives_binary_transport() {
+        let payload = super::ControlMessage::SimulatedTextInput {
+            text: "-|$€₪אבé😀".into(),
+        };
+        let bytes = bincode::serialize(&payload).unwrap();
+        let decoded: super::ControlMessage = bincode::deserialize(&bytes).unwrap();
+        match decoded {
+            super::ControlMessage::SimulatedTextInput { text } =>
+                assert_eq!(text, "-|$€₪אבé😀"),
+            other => panic!("wrong control packet: {other:?}"),
+        }
+    }
+
     use super::{
         constant_time_equals, ControlMessage, FramePacket, SecurityError, SessionCredentials,
         SessionState, SessionStateMachine,

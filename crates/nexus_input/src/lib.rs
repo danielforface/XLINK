@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use windows::core::{Error as WindowsError, PCWSTR};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
-    KEYEVENTF_SCANCODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK,
+    KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK,
     MOUSEINPUT, VIRTUAL_KEY, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_MIDDLEDOWN,
     MOUSEEVENTF_MIDDLEUP,
@@ -73,6 +73,11 @@ impl InputController {
             self.release_held_keys();
             self.release_held_buttons();
         }
+    }
+
+    pub fn release_all(&self) {
+        self.release_held_keys();
+        self.release_held_buttons();
     }
 
     fn release_held_keys(&self) {
@@ -311,6 +316,30 @@ impl InputController {
         Ok(preview)
     }
 
+    /// Inject the exact Unicode characters produced by the technician's
+    /// active keyboard layout. This bypasses VK/OEM layout differences and
+    /// handles extended UTF-16 characters without pressing modifier keys.
+    /// Does not grant permission: the active Host session remains mandatory.
+    pub fn inject_unicode_text(&self, text: &str) -> Result<usize> {
+        self.ensure_active()?;
+        let inputs = build_unicode_inputs(text)?;
+        let expected = inputs.len() as u32;
+        let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+        if sent != expected {
+            let err = WindowsError::from_win32();
+            return Err(anyhow!(
+                "SendInput Unicode text incomplete: {sent}/{expected}, error {err}"
+            ));
+        }
+        Ok(text.chars().count())
+    }
+
+    pub fn preview_unicode_text(&self, text: &str) -> Result<usize> {
+        self.ensure_active()?;
+        let _ = build_unicode_inputs(text)?;
+        Ok(text.chars().count())
+    }
+
     pub fn desktop_size(&self) -> (i32, i32) {
         (self.desktop_width, self.desktop_height)
     }
@@ -331,6 +360,51 @@ impl Drop for InputController {
     fn drop(&mut self) {
         self.release_held_keys();
         self.release_held_buttons();
+    }
+}
+
+/// Build a single atomic SendInput batch. Supplementary Unicode characters
+/// require both UTF-16 surrogate downs before either release.
+fn build_unicode_inputs(text: &str) -> Result<Vec<INPUT>> {
+    const MAX_TEXT_SCALARS: usize = 64;
+    const MAX_TEXT_BYTES: usize = 256;
+    if text.is_empty()
+        || text.chars().count() > MAX_TEXT_SCALARS
+        || text.len() > MAX_TEXT_BYTES
+        || text.chars().any(char::is_control)
+    {
+        return Err(anyhow!("invalid remote Unicode text payload"));
+    }
+    let mut inputs = Vec::with_capacity(text.encode_utf16().count() * 2);
+    for scalar in text.chars() {
+        let mut buffer = [0u16; 2];
+        let units = scalar.encode_utf16(&mut buffer);
+        for &unit in units.iter() {
+            inputs.push(make_unicode_input(unit, false));
+        }
+        for &unit in units.iter() {
+            inputs.push(make_unicode_input(unit, true));
+        }
+    }
+    Ok(inputs)
+}
+
+fn make_unicode_input(unit: u16, release: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0),
+                wScan: unit,
+                dwFlags: if release {
+                    KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+                } else {
+                    KEYEVENTF_UNICODE
+                },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
     }
 }
 
@@ -423,6 +497,31 @@ pub fn show_host_consent_dialog(requester_id: &str) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::{build_mouse_preview, u8_to_state, SessionState, WINDOWS_ABSOLUTE_MAX};
+
+    #[test]
+    fn unicode_plan_covers_symbols_hebrew_and_non_bmp() {
+        let input = super::build_unicode_inputs("-|$€₪אב😀").unwrap();
+        let utf16_len = "-|$€₪אב😀".encode_utf16().count();
+        assert_eq!(input.len(), utf16_len * 2);
+        assert!(input.iter().all(|item| unsafe {
+            item.Anonymous.ki.wVk.0 == 0
+                && (item.Anonymous.ki.dwFlags.0 & 0x0004) != 0
+        }));
+        let final_four = &input[input.len()-4..];
+        assert!(unsafe { (final_four[0].Anonymous.ki.dwFlags.0 & 0x0002) == 0 });
+        assert!(unsafe { (final_four[1].Anonymous.ki.dwFlags.0 & 0x0002) == 0 });
+        assert!(unsafe { (final_four[2].Anonymous.ki.dwFlags.0 & 0x0002) != 0 });
+        assert!(unsafe { (final_four[3].Anonymous.ki.dwFlags.0 & 0x0002) != 0 });
+    }
+
+    #[test]
+    fn unicode_input_rejects_invalid_control_and_oversized_payloads() {
+        assert!(super::build_unicode_inputs("").is_err());
+        assert!(super::build_unicode_inputs("abc\\n").is_ok()); // literal backslash+n
+        assert!(super::build_unicode_inputs("abc\n").is_err());
+        assert!(super::build_unicode_inputs(&"x".repeat(65)).is_err());
+        assert!(super::build_unicode_inputs(&"😀".repeat(65)).is_err());
+    }
 
     #[test]
     fn mouse_preview_clamps_coordinates() {
