@@ -491,15 +491,15 @@ fn run_remote_viewer(
             }
             _ => {}
         }
-        if window.is_key_pressed(Key::F12, KeyRepeat::No) {
+        if !keyboard.physical_mode() && window.is_key_pressed(Key::F12, KeyRepeat::No) {
             let _ = input_tx.blocking_send(ViewerInputEvent::OpenFileManager);
         }
-        if window.is_key_pressed(Key::F2, KeyRepeat::No) {
+        if !keyboard.physical_mode() && window.is_key_pressed(Key::F2, KeyRepeat::No) {
             sound_enabled = !sound_enabled;
             let _ = input_tx.blocking_send(ViewerInputEvent::ToggleAudio);
             window.set_title(&format!("{title} | Audio {}", if sound_enabled {"ON"} else {"OFF"}));
         }
-        if window.is_key_pressed(Key::F5, KeyRepeat::No) {
+        if !keyboard.physical_mode() && window.is_key_pressed(Key::F5, KeyRepeat::No) {
             recording = !recording;
             let event = if recording {
                 ViewerInputEvent::ActionRecordStart
@@ -512,7 +512,7 @@ fn run_remote_viewer(
                 title, if recording { "REC ●" } else { "Recording stopped" }
             ));
         }
-        if window.is_key_pressed(Key::F6, KeyRepeat::No) {
+        if !keyboard.physical_mode() && window.is_key_pressed(Key::F6, KeyRepeat::No) {
             let repeated = if window.is_key_down(Key::LeftShift)
                 || window.is_key_down(Key::RightShift) {
                 None
@@ -524,35 +524,35 @@ fn run_remote_viewer(
                 ViewerInputEvent::ActionReplay { repetitions: repeated },
             );
         }
-        if window.is_key_pressed(Key::F3, KeyRepeat::No) {
+        if !keyboard.physical_mode() && window.is_key_pressed(Key::F3, KeyRepeat::No) {
             let _ = input_tx.blocking_send(
                 ViewerInputEvent::ActionReplayFile { repetitions: Some(1) },
             );
         }
-        if window.is_key_pressed(Key::F4, KeyRepeat::No) {
+        if !keyboard.physical_mode() && window.is_key_pressed(Key::F4, KeyRepeat::No) {
             let _ = input_tx.blocking_send(ViewerInputEvent::ActionStopPlayback);
         }
-        if window.is_key_pressed(Key::F11, KeyRepeat::No) {
+        if !keyboard.physical_mode() && window.is_key_pressed(Key::F11, KeyRepeat::No) {
             if let Err(error) = toggle_native_fullscreen(
                 window.get_window_handle(), &mut fullscreen
             ) {
                 eprintln!("cannot toggle full-screen viewer: {error:#}");
             }
         }
-        if window.is_key_pressed(Key::F9, KeyRepeat::No) {
+        if !keyboard.physical_mode() && window.is_key_pressed(Key::F9, KeyRepeat::No) {
             let _ = input_tx.blocking_send(ViewerInputEvent::ScreenshotRemote(
                 latest_frame.clone()
             ));
         }
-        if window.is_key_pressed(Key::F10, KeyRepeat::No) {
+        if !keyboard.physical_mode() && window.is_key_pressed(Key::F10, KeyRepeat::No) {
             let _ = input_tx.blocking_send(ViewerInputEvent::ScreenshotLocal);
         }
-        if window.is_key_pressed(Key::F7, KeyRepeat::No) {
+        if !keyboard.physical_mode() && window.is_key_pressed(Key::F7, KeyRepeat::No) {
             desired_fps = desired_fps.saturating_sub(5).max(1);
             let _ = input_tx.try_send(ViewerInputEvent::SetFrameRate(desired_fps));
             window.set_title(&format!("{title} | {} FPS | F11 Fullscreen", desired_fps));
         }
-        if window.is_key_pressed(Key::F8, KeyRepeat::No) {
+        if !keyboard.physical_mode() && window.is_key_pressed(Key::F8, KeyRepeat::No) {
             desired_fps = desired_fps.saturating_add(5).min(60);
             let _ = input_tx.try_send(ViewerInputEvent::SetFrameRate(desired_fps));
             window.set_title(&format!("{title} | {} FPS | F11 Fullscreen", desired_fps));
@@ -611,7 +611,7 @@ fn attach_session_menu(window: &mut Window) -> Result<()> {
 
     let mut keyboard = Menu::new("Keyboard")
         .map_err(|e| anyhow!("cannot create keyboard menu: {e}"))?;
-    keyboard.add_item("Toggle Unicode text / physical keys", 14).build();
+    keyboard.add_item("Toggle Unicode text / all physical keys (including F2-F12)", 14).build();
     window.add_menu(&keyboard);
     Ok(())
 }
