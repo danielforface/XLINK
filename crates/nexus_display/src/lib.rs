@@ -1,3 +1,5 @@
+mod keyboard;
+use keyboard::KeyboardBridge;
 use anyhow::{anyhow, Context, Result};
 use bytes::Bytes;
 use minifb::{Key, KeyRepeat, Menu, MouseButton, MouseMode, ScaleMode, Window, WindowOptions};
@@ -53,6 +55,8 @@ pub enum ViewerInputEvent {
     MouseMove { x_norm: f32, y_norm: f32 },
     MouseButton { button: u8, pressed: bool },
     Keyboard { virtual_key: u16, pressed: bool },
+    /// Native WM_CHAR/IME-composed text, independent of remote keyboard layout.
+    TextInput { text: String },
     ScreenshotRemote(ViewerFrame),
     ScreenshotLocal,
     SetFrameRate(u16),
@@ -378,6 +382,7 @@ fn run_remote_viewer(
     }).map_err(|error| anyhow!("failed to create remote viewer window: {error}"))?;
     window.set_target_fps(60);
     attach_session_menu(&mut window)?;
+    let mut keyboard = KeyboardBridge::attach(&mut window);
 
     let mut pixel_buffer = vec![0_u32; width * height];
     let mut last_mouse_absolute: Option<(u16, u16)> = None;
@@ -389,6 +394,7 @@ fn run_remote_viewer(
 
     loop {
         if !window.is_open() {
+            keyboard.release_all(&input_tx);
             break;
         }
 
@@ -397,14 +403,16 @@ fn run_remote_viewer(
                 Ok(frame) => latest_frame = frame,
                 Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
                 Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
-                    // A revoked/closed session must close its remote desktop window,
-                    // not leave a misleading frozen controllable viewer behind.
+                    // Revocation must release held modifiers before closing the
+                    // viewer; don't leave keys stuck on the Host.
+                    keyboard.release_all(&input_tx);
                     return Ok(());
                 }
             }
         }
 
         if latest_frame.width as usize != width || latest_frame.height as usize != height {
+            keyboard.release_all(&input_tx);
             width = latest_frame.width.max(1) as usize;
             height = latest_frame.height.max(1) as usize;
             pixel_buffer.resize(width * height, 0_u32);
@@ -415,6 +423,7 @@ fn run_remote_viewer(
             }).map_err(|error| anyhow!("failed to rebuild remote viewer window: {error}"))?;
             window.set_target_fps(60);
             attach_session_menu(&mut window)?;
+            keyboard = KeyboardBridge::attach(&mut window);
             last_mouse_absolute = None;
             last_buttons = [false; 3];
         }
@@ -472,6 +481,14 @@ fn run_remote_viewer(
             Some(11) => { let _ = input_tx.blocking_send(
                 ViewerInputEvent::ActionReplayFile { repetitions: Some(1) }
             ); }
+            Some(14) => {
+                let physical = !keyboard.physical_mode();
+                keyboard.set_physical_mode(physical, &input_tx);
+                window.set_title(&format!(
+                    "{title} | Keyboard {}",
+                    if physical { "physical key mode" } else { "Unicode text mode" }
+                ));
+            }
             _ => {}
         }
         if window.is_key_pressed(Key::F12, KeyRepeat::No) {
@@ -541,7 +558,10 @@ fn run_remote_viewer(
             window.set_title(&format!("{title} | {} FPS | F11 Fullscreen", desired_fps));
         }
         copy_bgra_into_u32(&latest_frame, &mut pixel_buffer)?;
-        capture_window_input(&window, width, height, &input_tx, &mut last_mouse_absolute, &mut last_buttons);
+        capture_window_input(
+            &window, width, height, &input_tx,
+            &mut last_mouse_absolute, &mut last_buttons, &mut keyboard,
+        );
 
         window
             .update_with_buffer(&pixel_buffer, width, height)
@@ -588,6 +608,11 @@ fn attach_session_menu(window: &mut Window) -> Result<()> {
     actions.add_item("Stop playback (F4)", 10).build();
     actions.add_item("Replay action file (F3)", 11).build();
     window.add_menu(&actions);
+
+    let mut keyboard = Menu::new("Keyboard")
+        .map_err(|e| anyhow!("cannot create keyboard menu: {e}"))?;
+    keyboard.add_item("Toggle Unicode text / physical keys", 14).build();
+    window.add_menu(&keyboard);
     Ok(())
 }
 
@@ -714,6 +739,7 @@ fn capture_window_input(
     input_tx: &Sender<ViewerInputEvent>,
     last_mouse_absolute: &mut Option<(u16, u16)>,
     last_buttons: &mut [bool; 3],
+    keyboard: &mut KeyboardBridge,
 ) {
     if let Some((mouse_x, mouse_y)) = window.get_mouse_pos(MouseMode::Discard) {
         let (client_w, client_h) = window.get_size();
@@ -748,23 +774,7 @@ fn capture_window_input(
         }
     }
 
-    for key in window.get_keys_pressed(KeyRepeat::No) {
-        if let Some(virtual_key) = minifb_key_to_virtual_key(key) {
-            let _ = input_tx.blocking_send(ViewerInputEvent::Keyboard {
-                virtual_key,
-                pressed: true,
-            });
-        }
-    }
-
-    for key in window.get_keys_released() {
-        if let Some(virtual_key) = minifb_key_to_virtual_key(key) {
-            let _ = input_tx.blocking_send(ViewerInputEvent::Keyboard {
-                virtual_key,
-                pressed: false,
-            });
-        }
-    }
+    keyboard.capture(window, input_tx);
 }
 
 /// Preserve correct remote mouse placement when a window is enlarged,
@@ -795,60 +805,6 @@ fn normalize_position(value: f32, max_extent: usize) -> f32 {
 
     let denominator = (max_extent - 1) as f32;
     (value / denominator).clamp(0.0, 1.0)
-}
-
-fn minifb_key_to_virtual_key(key: Key) -> Option<u16> {
-    match key {
-        Key::A => Some(0x41),
-        Key::B => Some(0x42),
-        Key::C => Some(0x43),
-        Key::D => Some(0x44),
-        Key::E => Some(0x45),
-        Key::F => Some(0x46),
-        Key::G => Some(0x47),
-        Key::H => Some(0x48),
-        Key::I => Some(0x49),
-        Key::J => Some(0x4A),
-        Key::K => Some(0x4B),
-        Key::L => Some(0x4C),
-        Key::M => Some(0x4D),
-        Key::N => Some(0x4E),
-        Key::O => Some(0x4F),
-        Key::P => Some(0x50),
-        Key::Q => Some(0x51),
-        Key::R => Some(0x52),
-        Key::S => Some(0x53),
-        Key::T => Some(0x54),
-        Key::U => Some(0x55),
-        Key::V => Some(0x56),
-        Key::W => Some(0x57),
-        Key::X => Some(0x58),
-        Key::Y => Some(0x59),
-        Key::Z => Some(0x5A),
-        Key::Key0 => Some(0x30),
-        Key::Key1 => Some(0x31),
-        Key::Key2 => Some(0x32),
-        Key::Key3 => Some(0x33),
-        Key::Key4 => Some(0x34),
-        Key::Key5 => Some(0x35),
-        Key::Key6 => Some(0x36),
-        Key::Key7 => Some(0x37),
-        Key::Key8 => Some(0x38),
-        Key::Key9 => Some(0x39),
-        Key::Enter => Some(0x0D),
-        Key::Escape => Some(0x1B),
-        Key::Backspace => Some(0x08),
-        Key::Tab => Some(0x09),
-        Key::Space => Some(0x20),
-        Key::Left => Some(0x25),
-        Key::Up => Some(0x26),
-        Key::Right => Some(0x27),
-        Key::Down => Some(0x28),
-        Key::LeftShift | Key::RightShift => Some(0x10),
-        Key::LeftCtrl | Key::RightCtrl => Some(0x11),
-        Key::LeftAlt | Key::RightAlt => Some(0x12),
-        _ => None,
-    }
 }
 
 fn desktop_dimensions() -> Option<(u32, u32)> {
