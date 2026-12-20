@@ -559,7 +559,7 @@ fn run_remote_viewer(
         }
         copy_bgra_into_u32(&latest_frame, &mut pixel_buffer)?;
         capture_window_input(
-            &window, width, height, &input_tx,
+            &mut window, width, height, &input_tx,
             &mut last_mouse_absolute, &mut last_buttons, &mut keyboard,
         );
 
@@ -733,7 +733,7 @@ fn copy_bgra_into_u32(frame: &ViewerFrame, output: &mut [u32]) -> Result<()> {
 }
 
 fn capture_window_input(
-    window: &Window,
+    window: &mut Window,
     width: usize,
     height: usize,
     input_tx: &Sender<ViewerInputEvent>,
