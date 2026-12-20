@@ -3452,6 +3452,27 @@ async fn run_host_peer_session(
                         warn!(?error, button, pressed, "mouse click injection failed");
                     }
                 }
+                Ok(ControlMessage::SimulatedTextInput { text }) => {
+                    if !session_state_for_control.is_active() {
+                        warn!("blocked Unicode typing before Host session authorization");
+                        continue;
+                    }
+                    let result = if inject_input {
+                        input_for_control.inject_unicode_text(&text)
+                    } else {
+                        input_for_control.preview_unicode_text(&text)
+                    };
+                    match result {
+                        Ok(count) => {
+                            // Never write typed characters to logs; they may be
+                            // passwords, messages, tokens or other secrets.
+                            tracing::debug!(scalar_count=count, "processed remote Unicode text");
+                        }
+                        Err(error) => {
+                            warn!(?error, "failed to process Unicode text input");
+                        }
+                    }
+                }
                 Ok(ControlMessage::SimulatedKeyEvent {
                     virtual_key,
                     pressed,
@@ -4269,6 +4290,9 @@ async fn run_client_session(
                     }
                     ViewerInputEvent::Keyboard { virtual_key, pressed } => {
                         ControlMessage::SimulatedKeyEvent { virtual_key, pressed }
+                    }
+                    ViewerInputEvent::TextInput { text } => {
+                        ControlMessage::SimulatedTextInput { text }
                     }
                     ViewerInputEvent::SetFrameRate(fps) => {
                         ControlMessage::SetTargetFps { fps }
