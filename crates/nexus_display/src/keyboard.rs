@@ -69,7 +69,7 @@ impl KeyboardBridge {
         self.characters.borrow_mut().clear();
     }
 
-    pub(super) fn capture(&mut self, window: &Window, sender: &Sender<ViewerInputEvent>) {
+    pub(super) fn capture(&mut self, window: &mut Window, sender: &Sender<ViewerInputEvent>) {
         let active = window.is_active();
         if !active {
             if self.last_active {
